@@ -33,8 +33,44 @@ uv run python app.py
   - `PORT`: サーバーのポート。デフォルト 5000。
 - ブラウザで `http://localhost:5000` を開くと UI が表示されます。
 
+`.env` 例（ルートに配置）
+```
+FORECAST_INTERVAL=10800
+PORT=5000
+```
+
 ## 運用のヒント
 
 - 単一プロセスの定期取得なので systemd などで `Restart=always` を推奨。
 - UI は `static/` 配下で提供。`main.js` にグラフやスライダーのロジック、`styles.css` に配色/レイアウトがあります。
 - データソース: Open-Meteo（毎時/日次）、JMA 予報（バックアップ用途）。ネットワークが制限される環境では取得失敗時のリトライを考慮してください。
+
+### systemd での常駐例（3 時間ごと更新）
+
+`/etc/systemd/system/weather.service` 例:
+
+```ini
+[Unit]
+Description=Weather map service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=/home/yutapizero2/weather
+ExecStart=/usr/bin/env uv run python app.py
+Restart=always
+Environment=FORECAST_INTERVAL=10800
+Environment=PORT=5000
+
+[Install]
+WantedBy=multi-user.target
+```
+
+反映:
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now weather.service
+```
+
+`FORECAST_INTERVAL` は秒単位で設定（10800 秒 = 3 時間）。PORT は任意で変更できます。

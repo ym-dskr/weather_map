@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List
 
 import requests
+from dotenv import load_dotenv
 from flask import Flask, jsonify, send_from_directory
 
 OFFICES: List[Dict[str, Any]] = [
@@ -28,8 +29,16 @@ OFFICE_MAP: Dict[str, Dict[str, Any]] = {office["id"]: office for office in OFFI
 FETCH_URL = "https://www.jma.go.jp/bosai/forecast/data/forecast/{code}.json"
 OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
 REQUEST_TIMEOUT = 12
-UPDATE_INTERVAL = int(os.environ.get("FORECAST_INTERVAL", 3 * 60 * 60))  # default 3 hours
-PORT = int(os.environ.get("PORT", 5000))
+
+def _get_env_int(name: str, default: int) -> int:
+  """Read an int from env (.env loaded), fallback to default on missing/invalid."""
+  try:
+    return int(os.environ.get(name, default))
+  except (TypeError, ValueError):
+    return default
+
+UPDATE_INTERVAL = _get_env_int("FORECAST_INTERVAL", 3 * 60 * 60)  # default 3 hours
+PORT = _get_env_int("PORT", 5000)
 
 forecast_store: Dict[str, Any] = {}
 last_update: str | None = None
@@ -38,6 +47,9 @@ next_run: str | None = None
 state_lock = threading.Lock()
 
 app = Flask(__name__, static_folder="static", static_url_path="")
+
+# Load .env values early so environment-dependent settings apply.
+load_dotenv()
 
 
 def fetch_json(url: str, params: Dict[str, str] | None = None) -> Any:
