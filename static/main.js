@@ -48,6 +48,52 @@ const formatDateLabel = (value) => {
   });
 };
 
+const parseDateValue = (value) => {
+  if (!value) {
+    return null;
+  }
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.valueOf()) ? null : parsed;
+};
+
+const findStartIndex = (times, fromDate) => {
+  if (!Array.isArray(times) || !times.length) {
+    return 0;
+  }
+  const anchor = parseDateValue(fromDate);
+  if (!anchor) {
+    return 0;
+  }
+  const index = times.findIndex((time) => {
+    const parsed = parseDateValue(time);
+    return parsed && parsed >= anchor;
+  });
+  return index === -1 ? 0 : index;
+};
+
+const numbersFrom = (values, startIndex = 0) => {
+  if (!Array.isArray(values)) {
+    return [];
+  }
+  return values
+    .slice(startIndex)
+    .map(parseNumeric)
+    .filter((value) => value !== null);
+};
+
+const sliceHours = (values, startIndex, hours = 24) => {
+  if (!Array.isArray(values)) {
+    return [];
+  }
+  return values.slice(startIndex, startIndex + hours);
+};
+
+const sumNumbers = (values) => values.reduce((sum, value) => sum + value, 0);
+const convertMjToWh = (value) => {
+  const num = parseNumeric(value);
+  return num === null ? null : num * MJ_TO_WH;
+};
+
 const weatherIconMap = [
   { pattern: /晴/, icon: "☀️" },
   { pattern: /曇/, icon: "⛅️" },
@@ -129,6 +175,46 @@ const weatherCodeIconMap = {
 
 const renderWeatherIconFromCode = (code) => weatherCodeIconMap[code] ?? "🌥️";
 const getWeatherDescriptionFromCode = (code) => weatherCodeDescriptions[code] ?? "不明";
+
+const MJ_TO_WH = 277.778;
+
+const weatherThemes = [
+  {
+    match: (code) => [0, 1, 2].includes(code),
+    primary: "#fff4d5",
+    secondary: "#fde68a",
+    text: "#1f2937",
+  },
+  {
+    match: (code) => code === 3 || code === 45 || code === 48,
+    primary: "#e2e8f0",
+    secondary: "#cbd5e1",
+    text: "#0f172a",
+  },
+  {
+    match: (code) => [51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82, 95, 96, 99].includes(code),
+    primary: "#0b3b74",
+    secondary: "#1f2937",
+    text: "#f8fafc",
+  },
+  {
+    match: (code) => [71, 73, 75, 77, 85, 86].includes(code),
+    primary: "#e0f2fe",
+    secondary: "#bfdbfe",
+    text: "#0f172a",
+  },
+];
+
+const applyWeatherTheme = (code) => {
+  const theme = weatherThemes.find((entry) => entry.match(code));
+  if (!theme) {
+    return;
+  }
+  const root = document.documentElement;
+  root.style.setProperty("--card-bg-primary", theme.primary);
+  root.style.setProperty("--card-bg-secondary", theme.secondary);
+  root.style.setProperty("--card-text", theme.text);
+};
 
 const parseNumeric = (value) => {
   if (value === undefined || value === null || value === "") {
@@ -214,66 +300,81 @@ const renderSparkline = (values, { width = 220, height = 60, color = "#38bdf8" }
   `;
 };
 
-const buildForecastCards = (forecastPayload) => {
-  const shortSeries = forecastPayload?.[0]?.timeSeries?.[0];
-  const midSeries = forecastPayload?.[1]?.timeSeries?.[0];
-  const tempSeries = extractTempSeries(forecastPayload);
-  const temps = getAreaTemps(tempSeries);
-  const tempRange = temps.length ? `${Math.round(Math.min(...temps))}℃ ～ ${Math.round(Math.max(...temps))}℃` : "情報なし";
-  const weather = shortSeries?.areas?.[0]?.weathers?.[0] ?? "情報なし";
-  const popValues = midSeries?.areas?.[0]?.pops
-    ?.map(parseNumeric)
-    .filter((value) => value !== null) ?? [];
-  const popLabel = popValues.length ? `${average(popValues)}％` : "──";
-  const nextTime = shortSeries?.timeDefines?.[0];
+const buildForecastCards = (openMeteo, updatedAt) => {
+  const hourly = openMeteo?.hourly ?? {};
+  const times = Array.isArray(hourly.time) ? hourly.time : [];
+  const startIndex = findStartIndex(times, updatedAt);
+  const temps = numbersFrom(hourly.temperature_2m, startIndex);
+  const precip = numbersFrom(hourly.precipitation, startIndex);
+  const winds = numbersFrom(hourly.windspeed_10m, startIndex);
+  const codes = Array.isArray(hourly.weathercode) ? hourly.weathercode.slice(startIndex) : [];
+
+  const currentWeatherCode = openMeteo?.current_weather?.weathercode ?? codes[0];
+  const currentTime = openMeteo?.current_weather?.time ?? times[startIndex];
+
+  const avgTemp24 = temps.length ? average(temps.slice(0, 24)) : null;
+  const precip24 = precip.length ? sumNumbers(precip.slice(0, 24)) : null;
+  const windMax24 = winds.length ? Math.max(...winds.slice(0, 24)) : null;
 
   return [
     `<div class="forecast-card">
-      <span class="label">短期の天気</span>
-      <span class="value">${weather}</span>
-      <span class="meta">${nextTime ? formatDateTime(nextTime) : "時間情報なし"}</span>
+      <span class="label">直近の天気</span>
+      <span class="value">${renderWeatherIconFromCode(currentWeatherCode)} ${getWeatherDescriptionFromCode(currentWeatherCode)}</span>
+      <span class="meta">${currentTime ? formatDateTime(currentTime) : "時間情報なし"}</span>
     </div>`,
     `<div class="forecast-card secondary">
-      <span class="label">降水確率 (短期平均)</span>
-      <span class="value">${popLabel}</span>
-      <span class="meta">直近 ${popValues.length} 回</span>
+      <span class="label">平均気温 (24h)</span>
+      <span class="value">${avgTemp24 !== null ? `${avgTemp24.toFixed(1)}℃` : "情報なし"}</span>
+      <span class="meta">更新以降 24 時間平均</span>
     </div>`,
     `<div class="forecast-card">
-      <span class="label">気温レンジ (短期)</span>
-      <span class="value">${tempRange}</span>
-      <span class="meta">平均値で表示</span>
+      <span class="label">降水合計 / 最大風速 (24h)</span>
+      <span class="value">
+        ${precip24 !== null ? `${precip24.toFixed(1)} mm` : "--"} /
+        ${windMax24 !== null ? `${windMax24.toFixed(1)} m/s` : "--"}
+      </span>
+      <span class="meta">更新以降 24 時間の推定値</span>
     </div>`,
   ];
 };
 
-const buildForecastTable = (forecastPayload) => {
-  const shortSeries = forecastPayload?.[0]?.timeSeries?.[0];
-  const midSeries = forecastPayload?.[1]?.timeSeries?.[0];
-  const tempSeries = extractTempSeries(forecastPayload);
-  const temps = getAreaTemps(tempSeries);
-
-  const timeDefines = shortSeries?.timeDefines ?? [];
-  if (!timeDefines.length) {
+const buildForecastTable = (openMeteo, updatedAt) => {
+  const hourly = openMeteo?.hourly ?? {};
+  const times = Array.isArray(hourly.time) ? hourly.time : [];
+  if (!times.length) {
     return "<p class='muted'>テーブルデータがありません。</p>";
   }
 
-  const rows = timeDefines
-    .slice(0, 6)
-    .map((time, index) => {
-      const weather = shortSeries?.areas?.[0]?.weathers?.[index] ?? "--";
-      const icon = renderWeatherIcon(weather);
-      const pop = midSeries?.areas?.[0]?.pops?.[index];
-      const popLabel = pop && pop !== "" ? `${pop}%` : "--";
-      const tempValue = temps[index];
-      const tempLabel = tempValue !== undefined ? `${Math.round(tempValue)}℃` : "--";
+  const temps = hourly.temperature_2m ?? [];
+  const precip = hourly.precipitation ?? [];
+  const winds = hourly.windspeed_10m ?? [];
+  const radiation = hourly.shortwave_radiation ?? [];
+  const codes = hourly.weathercode ?? [];
+  const startIndex = findStartIndex(times, updatedAt);
+
+  if (startIndex >= times.length) {
+    return "<p class='muted'>更新時刻以降のデータがありません。</p>";
+  }
+
+  const rows = times
+    .slice(startIndex)
+    .map((time, offset) => {
+      const index = startIndex + offset;
+      const tempValue = parseNumeric(temps[index]);
+      const precipValue = parseNumeric(precip[index]);
+      const windValue = parseNumeric(winds[index]);
+      const radValue = parseNumeric(radiation[index]);
+      const code = codes[index];
 
       return `
         <tr>
           <td>${formatDateTime(time)}</td>
-          <td class="table-icon">${icon}</td>
-          <td>${weather}</td>
-          <td>${popLabel}</td>
-          <td>${tempLabel}</td>
+          <td class="table-icon">${renderWeatherIconFromCode(code)}</td>
+          <td>${getWeatherDescriptionFromCode(code)}</td>
+          <td>${tempValue !== null ? `${tempValue.toFixed(1)}℃` : "--"}</td>
+          <td>${precipValue !== null ? `${precipValue.toFixed(1)} mm` : "--"}</td>
+          <td>${windValue !== null ? `${windValue.toFixed(1)} m/s` : "--"}</td>
+          <td>${radValue !== null ? `${Math.round(radValue)} Wh/m²` : "--"}</td>
         </tr>
       `;
     })
@@ -286,8 +387,10 @@ const buildForecastTable = (forecastPayload) => {
           <th>日時</th>
           <th>記号</th>
           <th>天気</th>
-          <th>降水確率</th>
           <th>気温</th>
+          <th>降水量</th>
+          <th>風速</th>
+          <th>日射量</th>
         </tr>
       </thead>
       <tbody>
@@ -363,23 +466,19 @@ const mapWeatherToSnow = (label) => {
   return 0;
 };
 
-const buildMetricSeries = (forecastPayload) => {
-  const shortSeries = extractSeriesByField(forecastPayload, "weathers");
-  const tempSeries = extractSeriesByField(forecastPayload, "temps") ?? extractSeriesByField(forecastPayload, "tempsMax");
-  const popSeries = extractSeriesByField(forecastPayload, "pops");
-  const windSeries = extractSeriesByField(forecastPayload, "winds");
+const buildMetricSeries = (openMeteo, updatedAt) => {
+  const hourly = openMeteo?.hourly ?? {};
+  const times = Array.isArray(hourly.time) ? hourly.time : [];
+  const startIndex = findStartIndex(times, updatedAt);
 
-  const temps = getAreaTemps(tempSeries);
-  const pops =
-    (popSeries?.areas?.[0]?.pops ?? [])
-      .map(parseNumeric)
-      .filter((value) => value !== null) ?? [];
-  const windValues =
-    (windSeries?.areas?.[0]?.winds ?? [])
-      .map(parseWindSpeedText)
-      .filter((value) => value !== null) ?? [];
-  const weatherLabels = shortSeries?.areas?.[0]?.weathers ?? [];
-  const solarValues = weatherLabels.map(mapWeatherToSolar);
+  const temps = sliceHours(hourly.temperature_2m, startIndex, 24).map(parseNumeric).filter((v) => v !== null);
+  const precip = sliceHours(hourly.precipitation, startIndex, 24).map(parseNumeric).filter((v) => v !== null);
+  const windValues = sliceHours(hourly.windspeed_10m, startIndex, 24).map(parseNumeric).filter((v) => v !== null);
+  const solarValuesRaw = sliceHours(hourly.shortwave_radiation, startIndex, 24).map(parseNumeric).filter((v) => v !== null);
+  const codes = Array.isArray(hourly.weathercode)
+    ? hourly.weathercode.slice(startIndex, startIndex + 24)
+    : [];
+  const weatherLabels = codes.map(getWeatherDescriptionFromCode);
   const snowValues = weatherLabels.map(mapWeatherToSnow);
 
   const metrics = [];
@@ -389,8 +488,8 @@ const buildMetricSeries = (forecastPayload) => {
       id: "temperature",
       label: "気温",
       values: temps,
-      display: `${Math.round(average(temps))}℃`,
-      hint: "短期平均",
+      display: `${temps[0].toFixed(1)}℃ → ${temps[Math.min(temps.length - 1, 23)].toFixed(1)}℃`,
+      hint: "更新以降24hの推移",
       color: "#f97316",
       axisY: "℃",
       axisX: "時間",
@@ -402,34 +501,46 @@ const buildMetricSeries = (forecastPayload) => {
       id: "wind",
       label: "風速",
       values: windValues,
-      display: `${windValues[windValues.length - 1]} m/s`,
-      hint: "短期の体感風速",
+      display: `${Math.max(...windValues.slice(0, 24)).toFixed(1)} m/s`,
+      hint: "更新以降24hの最大",
       color: "#0ea5e9",
       axisY: "m/s",
       axisX: "時間",
     });
   }
 
-  if (pops.length) {
+  if (precip.length) {
     metrics.push({
       id: "precipitation",
-      label: "降水確率",
-      values: pops,
-      display: `${Math.round(average(pops))}%`,
-      hint: "直近の確率",
+      label: "降水量",
+      values: precip,
+      display: `${sumNumbers(precip.slice(0, 24)).toFixed(1)} mm`,
+      hint: "更新以降24hの合計",
       color: "#22c55e",
-      axisY: "%",
+      axisY: "mm",
       axisX: "時間",
     });
   }
 
-  if (solarValues.length) {
+  if (solarValuesRaw.length) {
     metrics.push({
       id: "solar",
-      label: "日射量 (相対)",
-      values: solarValues,
-      display: `${Math.round(average(solarValues))}%`,
-      hint: "晴れを 100% とする相対値",
+      label: "日射量",
+      values: solarValuesRaw,
+      display: `${Math.round(sumNumbers(solarValuesRaw))} Wh/m²`,
+      hint: "更新以降24hの合計 (Wh/m²)",
+      color: "#fde047",
+      axisY: "Wh/m²",
+      axisX: "時間",
+    });
+  } else if (weatherLabels.length) {
+    const solarEstimates = weatherLabels.map(mapWeatherToSolar);
+    metrics.push({
+      id: "solar-estimated",
+      label: "日射量 (推定)",
+      values: solarEstimates,
+      display: `${Math.round(average(solarEstimates))}%`,
+      hint: "天気記号からの推定値",
       color: "#fde047",
       axisY: "%",
       axisX: "時間",
@@ -442,7 +553,7 @@ const buildMetricSeries = (forecastPayload) => {
       label: "積雪 (推定 cm)",
       values: snowValues,
       display: `${Math.round(Math.max(...snowValues))} cm`,
-      hint: "雪の日は値を上げます",
+      hint: "雪の予報時に増加",
       color: "#22d3ee",
       axisY: "cm",
       axisX: "時間",
@@ -452,8 +563,8 @@ const buildMetricSeries = (forecastPayload) => {
   return metrics;
 };
 
-const buildMetricCards = (forecastPayload) => {
-  const metrics = buildMetricSeries(forecastPayload);
+const buildMetricCards = (openMeteo, updatedAt) => {
+  const metrics = buildMetricSeries(openMeteo, updatedAt);
   if (!metrics.length) {
     return "<p class='muted'>メトリックデータがありません。</p>";
   }
@@ -480,7 +591,7 @@ const buildMetricCards = (forecastPayload) => {
     .join("");
 };
 
-const buildHourlyTable = (openMeteo) => {
+const buildHourlyTable = (openMeteo, updatedAt) => {
   const hourly = openMeteo?.hourly;
   const times = Array.isArray(hourly?.time) ? hourly.time : [];
   if (!times.length) {
@@ -491,26 +602,31 @@ const buildHourlyTable = (openMeteo) => {
   const winds = Array.isArray(hourly?.windspeed_10m) ? hourly.windspeed_10m : [];
   const solar = Array.isArray(hourly?.shortwave_radiation) ? hourly.shortwave_radiation : [];
   const codes = Array.isArray(hourly?.weathercode) ? hourly.weathercode : [];
-  const itemCount = Math.min(12, times.length);
 
+  const startIndex = findStartIndex(times, updatedAt);
+  if (startIndex >= times.length) {
+    return "<p class='muted'>更新以降の1時間データがありません。</p>";
+  }
   const rows = times
-    .slice(0, itemCount)
+    .slice(startIndex)
     .map((time, index) => {
-      const code = codes[index];
-      const temp = temps[index];
-      const pop = pops[index];
-      const wind = winds[index];
-      const rad = solar[index];
+      const actualIndex = startIndex + index;
+      const code = codes[actualIndex];
+      const temp = parseNumeric(temps[actualIndex]);
+      const pop = parseNumeric(pops[actualIndex]);
+      const wind = parseNumeric(winds[actualIndex]);
+      const rad = parseNumeric(solar[actualIndex]);
 
       return `
         <tr>
+          <td>${formatDateLabel(time)}</td>
           <td>${formatHourLabel(time)}</td>
           <td class="table-icon">${renderWeatherIconFromCode(code)}</td>
           <td>${getWeatherDescriptionFromCode(code)}</td>
-          <td>${temp !== undefined ? `${temp.toFixed(1)}℃` : "--"}</td>
-          <td>${pop !== undefined ? `${pop.toFixed(1)} mm` : "--"}</td>
-          <td>${wind !== undefined ? `${wind.toFixed(1)} m/s` : "--"}</td>
-          <td>${rad !== undefined ? `${Math.round(rad)} Wh/m²` : "--"}</td>
+          <td>${temp !== null ? `${temp.toFixed(1)}℃` : "--"}</td>
+          <td>${pop !== null ? `${pop.toFixed(1)} mm` : "--"}</td>
+          <td>${wind !== null ? `${wind.toFixed(1)} m/s` : "--"}</td>
+          <td>${rad !== null ? `${Math.round(rad)} Wh/m²` : "--"}</td>
         </tr>
       `;
     })
@@ -521,6 +637,7 @@ const buildHourlyTable = (openMeteo) => {
       <table>
         <thead>
           <tr>
+            <th>日付</th>
             <th>時間</th>
             <th>記号</th>
             <th>天気</th>
@@ -538,135 +655,7 @@ const buildHourlyTable = (openMeteo) => {
   `;
 };
 
-let todayChart = null;
-let day3Chart = null;
-let weekChart = null;
-
-const updateChartInstance = (instance, containerId, config) => {
-  if (instance) {
-    instance.update(config, true, true);
-    return instance;
-  }
-  return Highcharts.chart(containerId, config);
-};
-
-const renderOpenMeteoCharts = (openMeteo) => {
-  const containers = [document.getElementById("chart-today"), document.getElementById("chart-3day"), document.getElementById("chart-7day")];
-
-  if (containers.some((node) => !node)) {
-    return;
-  }
-
-  if (!openMeteo || typeof Highcharts === "undefined") {
-    const fallback = "<p class='muted'>Highcharts か Open-Meteo データが利用できません。</p>";
-    containers.forEach((node) => (node.innerHTML = fallback));
-    return;
-  }
-
-  const hourly = openMeteo?.hourly ?? {};
-  const timesToday = Array.isArray(hourly.time) ? hourly.time.slice(0, 24) : [];
-  const tempSeries = Array.isArray(hourly.temperature_2m) ? hourly.temperature_2m.slice(0, timesToday.length) : [];
-  const precipSeries = Array.isArray(hourly.precipitation) ? hourly.precipitation.slice(0, timesToday.length) : [];
-  const windSeries = Array.isArray(hourly.windspeed_10m) ? hourly.windspeed_10m.slice(0, timesToday.length) : [];
-
-  const categoriesToday = timesToday.map((value) => formatHourLabel(value));
-
-  const todayConfig = {
-    chart: { zoomType: "x" },
-    title: { text: "当日（24時間）の温度・降水・風速" },
-    xAxis: { categories: categoriesToday, labels: { rotation: -45 } },
-    yAxis: [
-      { title: { text: "気温 (℃)" }, opposite: false },
-      { title: { text: "降水量 (mm)" }, opposite: true },
-    ],
-    tooltip: { shared: true },
-    series: [
-      {
-        name: "気温",
-        type: "line",
-        data: tempSeries.map((value) => (value === undefined ? null : Number(value))),
-        color: "#f97316",
-      },
-      {
-        name: "降水量",
-        type: "column",
-        data: precipSeries.map((value) => (value === undefined ? null : Number(value))),
-        color: "#22c55e",
-        yAxis: 1,
-      },
-      {
-        name: "風速",
-        type: "line",
-        dashStyle: "ShortDash",
-        data: windSeries.map((value) => (value === undefined ? null : Number(value))),
-        color: "#0ea5e9",
-      },
-    ],
-    legend: { align: "center" },
-    credits: { enabled: false },
-  };
-
-  todayChart = updateChartInstance(todayChart, "chart-today", todayConfig);
-
-  const daily = openMeteo?.daily ?? {};
-  const dayTimes = Array.isArray(daily.time) ? daily.time : [];
-  const tempMax = Array.isArray(daily.temperature_2m_max) ? daily.temperature_2m_max : [];
-  const tempMin = Array.isArray(daily.temperature_2m_min) ? daily.temperature_2m_min : [];
-  const precipDaily = Array.isArray(daily.precipitation_sum) ? daily.precipitation_sum : [];
-  const solarDaily = Array.isArray(daily.shortwave_radiation_sum) ? daily.shortwave_radiation_sum : [];
-
-  const buildDailyConfig = (limit, title) => {
-    const sliceTimes = dayTimes.slice(0, limit);
-    const categories = sliceTimes.map((value) => formatDateLabel(value));
-    const maxSeries = tempMax.slice(0, categories.length).map((value) => (value === undefined ? null : Number(value)));
-    const minSeries = tempMin.slice(0, categories.length).map((value) => (value === undefined ? null : Number(value)));
-    const precipSeries = precipDaily.slice(0, categories.length).map((value) => (value === undefined ? null : Number(value)));
-    const solarSeries = solarDaily.slice(0, categories.length).map((value) => (value === undefined ? null : Number(value)));
-
-    return {
-      chart: { zoomType: "x" },
-      title: { text: title },
-      xAxis: { categories },
-      yAxis: [
-        { title: { text: "気温 (℃)" } },
-        { title: { text: "降水量 / 日射量" }, opposite: true },
-      ],
-      series: [
-        { name: "最高気温", type: "line", data: maxSeries, color: "#facc15" },
-        { name: "最低気温", type: "line", data: minSeries, color: "#ef4444" },
-        { name: "降水量", type: "column", data: precipSeries, color: "#22c55e", yAxis: 1 },
-        {
-          name: "日射量",
-          type: "column",
-          data: solarSeries,
-          color: "#fbbf24",
-          yAxis: 1,
-          pointPadding: 0.2,
-          pointPlacement: 0.1,
-        },
-      ],
-      tooltip: { shared: true },
-      legend: { align: "center" },
-      credits: { enabled: false },
-    };
-  };
-
-  day3Chart = updateChartInstance(day3Chart, "chart-3day", buildDailyConfig(3, "3日先の予報"));
-  weekChart = updateChartInstance(weekChart, "chart-7day", buildDailyConfig(7, "1週間先の予報"));
-};
-
-function destroyCharts() {
-  [todayChart, day3Chart, weekChart].forEach((chart) => {
-    if (chart) {
-      chart.destroy();
-    }
-  });
-  todayChart = null;
-  day3Chart = null;
-  weekChart = null;
-}
-
-const buildDailyTable = (openMeteo, limit) => {
+const buildDailyTable = (openMeteo, updatedAt) => {
   const daily = openMeteo?.daily;
   const times = Array.isArray(daily?.time) ? daily.time : [];
   if (!times.length) {
@@ -676,26 +665,34 @@ const buildDailyTable = (openMeteo, limit) => {
   const tempsMax = Array.isArray(daily?.temperature_2m_max) ? daily.temperature_2m_max : [];
   const tempsMin = Array.isArray(daily?.temperature_2m_min) ? daily.temperature_2m_min : [];
   const precip = Array.isArray(daily?.precipitation_sum) ? daily.precipitation_sum : [];
+  const windMean = Array.isArray(daily?.windspeed_10m_mean) ? daily.windspeed_10m_mean : [];
   const solar = Array.isArray(daily?.shortwave_radiation_sum) ? daily.shortwave_radiation_sum : [];
-  const rowsCount = Math.min(limit, times.length);
+  const startIndex = findStartIndex(times, updatedAt);
+  const rowsCount = Math.max(times.length - startIndex, 0);
+  if (rowsCount === 0) {
+    return "<p class='muted'>更新以降の日次データがありません。</p>";
+  }
 
   const rows = times
-    .slice(0, rowsCount)
+    .slice(startIndex, startIndex + rowsCount)
     .map((time, index) => {
-      const code = codes[index];
-      const tempMax = tempsMax[index];
-      const tempMin = tempsMin[index];
-      const precipVal = precip[index];
-      const solarVal = solar[index];
+      const actualIndex = startIndex + index;
+      const code = codes[actualIndex];
+      const tempMax = tempsMax[actualIndex];
+      const tempMin = tempsMin[actualIndex];
+      const precipVal = precip[actualIndex];
+      const windVal = windMean[actualIndex];
+      const solarVal = convertMjToWh(solar[actualIndex]);
 
       return `
         <tr>
           <td>${formatDateLabel(time)}</td>
           <td class="table-icon">${renderWeatherIconFromCode(code)}</td>
           <td>${getWeatherDescriptionFromCode(code)}</td>
-          <td>${tempMin !== undefined && tempMax !== undefined ? `${Math.round(tempMin)}℃ / ${Math.round(tempMax)}℃` : "--"}</td>
+          <td>${tempMin !== undefined && tempMax !== undefined ? `${Math.round(tempMax)}℃ / ${Math.round(tempMin)}℃` : "--"}</td>
           <td>${precipVal !== undefined ? `${precipVal.toFixed(1)} mm` : "--"}</td>
-          <td>${solarVal !== undefined ? `${Math.round(solarVal)} Wh/m²` : "--"}</td>
+          <td>${windVal !== undefined ? `${windVal.toFixed(1)} m/s` : "--"}</td>
+          <td>${solarVal !== null ? `${solarVal.toFixed(0)} Wh/m²` : "--"}</td>
         </tr>
       `;
     })
@@ -710,8 +707,9 @@ const buildDailyTable = (openMeteo, limit) => {
             <th>記号</th>
             <th>天気</th>
             <th>最高/最低</th>
+            <th>平均風速</th>
             <th>降水合計</th>
-            <th>日射量</th>
+            <th>日射量 (Wh/m²)</th>
           </tr>
         </thead>
         <tbody>
@@ -722,68 +720,304 @@ const buildDailyTable = (openMeteo, limit) => {
   `;
 };
 
-const buildOpenMeteoTables = (openMeteo) => {
-  if (!openMeteo) {
-    return "<p class='muted'>Open-Meteo データがありません。</p>";
+const buildTableSummary = (openMeteo, updatedAt) => {
+  const daily = openMeteo?.daily ?? {};
+  const dayTimes = Array.isArray(daily.time) ? daily.time : [];
+  const dayStartIndex = findStartIndex(dayTimes, updatedAt);
+  const maxTemps = Array.isArray(daily.temperature_2m_max)
+    ? daily.temperature_2m_max.slice(dayStartIndex).map(parseNumeric).filter((v) => v !== null)
+    : [];
+  const minTemps = Array.isArray(daily.temperature_2m_min)
+    ? daily.temperature_2m_min.slice(dayStartIndex).map(parseNumeric).filter((v) => v !== null)
+    : [];
+  const precipTotals = Array.isArray(daily.precipitation_sum)
+    ? daily.precipitation_sum.slice(dayStartIndex).map(parseNumeric).filter((v) => v !== null)
+    : [];
+
+  const hourly = openMeteo?.hourly ?? {};
+  const hourTimes = Array.isArray(hourly.time) ? hourly.time : [];
+  const hourStartIndex = findStartIndex(hourTimes, updatedAt);
+  const windValues = numbersFrom(hourly.windspeed_10m, hourStartIndex);
+  const tempHourValues = numbersFrom(hourly.temperature_2m, hourStartIndex);
+  const precipHourValues = numbersFrom(hourly.precipitation, hourStartIndex);
+  const dayLabelStart = dayTimes[dayStartIndex] ? formatDateLabel(dayTimes[dayStartIndex]) : null;
+  const dayLabelEnd = dayTimes[dayTimes.length - 1] ? formatDateLabel(dayTimes[dayTimes.length - 1]) : null;
+  const hourLabelStart = hourTimes[hourStartIndex] ? formatDateTime(hourTimes[hourStartIndex]) : null;
+  const hourLabelEnd = hourTimes[hourTimes.length - 1] ? formatDateTime(hourTimes[hourTimes.length - 1]) : null;
+
+  if (!maxTemps.length && !minTemps.length && !precipTotals.length && !windValues.length) {
+    return "";
   }
 
+  const maxHigh = maxTemps.length ? Math.max(...maxTemps) : null;
+  const minLow = minTemps.length ? Math.min(...minTemps) : null;
+  const maxPrecip = precipTotals.length ? Math.max(...precipTotals) : null;
+  const peakWind = windValues.length ? Math.max(...windValues) : null;
+  const avgWindDaily = windValues.length ? (sumNumbers(windValues) / windValues.length) : null;
+  const avgTemp = tempHourValues.length ? (sumNumbers(tempHourValues) / tempHourValues.length) : null;
+  const totalPrecipHourly = precipHourValues.length ? sumNumbers(precipHourValues) : null;
+
   return `
-    <section class="open-meteo-section">
-      <h3>1時間ごとの予報</h3>
-      ${buildHourlyTable(openMeteo)}
-    </section>
-    <section class="open-meteo-section">
-      <h3>3日先（日次）</h3>
-      ${buildDailyTable(openMeteo, 3)}
-    </section>
-    <section class="open-meteo-section">
-      <h3>1週間先（日次）</h3>
-      ${buildDailyTable(openMeteo, 7)}
-    </section>
+    <div class="table-summary">
+      ${dayLabelStart && dayLabelEnd ? `<span class="table-chip">日次: ${dayLabelStart} 〜 ${dayLabelEnd}</span>` : ""}
+      ${maxHigh !== null ? `<span class="table-chip">日次最高気温ピーク: ${Math.round(maxHigh)}℃</span>` : ""}
+      ${minLow !== null ? `<span class="table-chip">日次最低気温ボトム: ${Math.round(minLow)}℃</span>` : ""}
+      ${maxPrecip !== null ? `<span class="table-chip">日次最大降水 (mm): ${maxPrecip.toFixed(1)} mm</span>` : ""}
+      ${avgWindDaily !== null ? `<span class="table-chip">日次平均風速 (1h換算): ${avgWindDaily.toFixed(1)} m/s</span>` : ""}
+    </div>
+    <div class="table-summary">
+      ${hourLabelStart && hourLabelEnd ? `<span class="table-chip">時間単位: ${hourLabelStart} 〜 ${hourLabelEnd}</span>` : ""}
+      ${avgTemp !== null ? `<span class="table-chip">時間平均気温: ${avgTemp.toFixed(1)}℃</span>` : ""}
+      ${totalPrecipHourly !== null ? `<span class="table-chip">時間累計降水: ${totalPrecipHourly.toFixed(1)} mm</span>` : ""}
+      ${peakWind !== null ? `<span class="table-chip">時間最大風速: ${peakWind.toFixed(1)} m/s</span>` : ""}
+    </div>
   `;
 };
 
-const createForecastDetail = (forecastPayload, openMeteo, office) => {
-  if (!Array.isArray(forecastPayload) || forecastPayload.length === 0) {
+let dailyChart = null;
+let weekChart = null;
+let lastUpdateAt = null;
+
+const updateChartInstance = (instance, containerId, config) => {
+  if (instance) {
+    instance.update(config, true, true);
+    return instance;
+  }
+  return Highcharts.chart(containerId, config);
+};
+
+const renderOpenMeteoCharts = (openMeteo) => {
+  const dailyContainer = document.getElementById("chart-daily");
+  const weekContainer = document.getElementById("chart-week");
+  const weekStartSlider = document.querySelector("[data-week-start]");
+  const weekEndSlider = document.querySelector("[data-week-end]");
+  const weekRangeLabel = document.querySelector("[data-week-range]");
+
+  if (!dailyContainer || !weekContainer) {
+    return;
+  }
+
+  if (!openMeteo || typeof Highcharts === "undefined") {
+    const fallback = "<p class='muted'>Highcharts か Open-Meteo データが利用できません。</p>";
+    dailyContainer.innerHTML = fallback;
+    weekContainer.innerHTML = fallback;
+    return;
+  }
+
+  const daily = openMeteo?.daily ?? {};
+  const dayTimes = Array.isArray(daily.time) ? daily.time : [];
+  const dayStartIndex = findStartIndex(dayTimes, lastUpdateAt);
+  const categoriesDaily = dayTimes.slice(dayStartIndex).map((value) => formatDateLabel(value));
+  const tempMax = Array.isArray(daily.temperature_2m_max) ? daily.temperature_2m_max.slice(dayStartIndex) : [];
+  const tempMin = Array.isArray(daily.temperature_2m_min) ? daily.temperature_2m_min.slice(dayStartIndex) : [];
+  const precipDaily = Array.isArray(daily.precipitation_sum) ? daily.precipitation_sum.slice(dayStartIndex) : [];
+  const solarDaily = Array.isArray(daily.shortwave_radiation_sum) ? daily.shortwave_radiation_sum.slice(dayStartIndex) : [];
+  const windDaily = Array.isArray(daily.windspeed_10m_mean) ? daily.windspeed_10m_mean.slice(dayStartIndex) : [];
+  const solarDailyWh = solarDaily.map(convertMjToWh);
+
+  const dailyConfig = {
+    chart: { zoomType: "x" },
+    title: { text: "1週間先までの日次グラフ" },
+    xAxis: { categories: categoriesDaily, labels: { rotation: -20 } },
+    yAxis: [
+      { title: { text: "気温 (℃)" } },
+      { title: { text: "降水量 (mm)" }, opposite: true },
+      { title: { text: "日射量 (Wh/m²)" }, opposite: true },
+      { title: { text: "平均風速 (m/s)" }, opposite: true },
+    ],
+    tooltip: { shared: true },
+    series: [
+      { name: "最高気温 (日最高)", type: "line", data: tempMax.map((v) => (v === undefined ? null : Number(v))), color: "#facc15" },
+      { name: "最低気温 (日最低)", type: "line", data: tempMin.map((v) => (v === undefined ? null : Number(v))), color: "#ef4444" },
+      { name: "降水量 (日合計, mm)", type: "column", data: precipDaily.map((v) => (v === undefined ? null : Number(v))), color: "#0ea5e9", yAxis: 1 },
+      { name: "日射量 (日合計, Wh/m²)", type: "column", data: solarDailyWh.map((v) => (v === null ? null : Number(v))), color: "#fbbf24", yAxis: 2 },
+      { name: "平均風速 (日平均, m/s)", type: "line", data: windDaily.map((v) => (v === undefined ? null : Number(v))), color: "#22c55e", yAxis: 3, dashStyle: "ShortDash" },
+    ],
+    legend: { align: "center" },
+    credits: { enabled: false },
+  };
+
+  dailyChart = updateChartInstance(dailyChart, "chart-daily", dailyConfig);
+
+  const hourly = openMeteo?.hourly ?? {};
+  const times = Array.isArray(hourly.time) ? hourly.time : [];
+
+  const renderWeekRange = (startOffset = 0, endOffset = 24) => {
+    const baseIndex = findStartIndex(times, lastUpdateAt);
+    const available = Math.max(times.length - baseIndex, 0);
+    const sliderMax = Math.max(available - 1, 0);
+
+    const clampedStart = Math.min(Math.max(startOffset, 0), sliderMax);
+    let clampedEnd = Math.min(Math.max(endOffset, clampedStart + 1), available);
+    if (clampedEnd <= clampedStart) {
+      clampedEnd = Math.min(clampedStart + 1, available);
+    }
+
+    const sliceStart = baseIndex + clampedStart;
+    const sliceEnd = baseIndex + clampedEnd;
+
+    const sliceTimes = times.slice(sliceStart, sliceEnd);
+    const weekTemps = Array.isArray(hourly.temperature_2m)
+      ? hourly.temperature_2m.slice(sliceStart, sliceEnd)
+      : [];
+    const weekPrecip = Array.isArray(hourly.precipitation)
+      ? hourly.precipitation.slice(sliceStart, sliceEnd)
+      : [];
+    const weekWind = Array.isArray(hourly.windspeed_10m)
+      ? hourly.windspeed_10m.slice(sliceStart, sliceEnd)
+      : [];
+    const weekRadiation = Array.isArray(hourly.shortwave_radiation)
+      ? hourly.shortwave_radiation.slice(sliceStart, sliceEnd)
+      : [];
+
+    const categories = sliceTimes.map((value) => formatDateTime(value));
+
+    const weekConfig = {
+      chart: { zoomType: "x" },
+      title: { text: "1週間先までの1時間ごと (開始/終了を調整できます)" },
+      xAxis: { categories, labels: { rotation: -45 } },
+      yAxis: [
+        { title: { text: "気温 (℃)" } },
+        { title: { text: "降水量 (mm)" }, opposite: true },
+        { title: { text: "日射量 (Wh/m²)" }, opposite: true },
+        { title: { text: "風速 (m/s)" }, opposite: true },
+      ],
+      tooltip: { shared: true },
+      series: [
+        { name: "気温", type: "line", data: weekTemps.map((v) => (v === undefined ? null : Number(v))), color: "#f97316" },
+        { name: "降水量", type: "column", data: weekPrecip.map((v) => (v === undefined ? null : Number(v))), color: "#0ea5e9", yAxis: 1 },
+        { name: "風速", type: "line", dashStyle: "ShortDash", data: weekWind.map((v) => (v === undefined ? null : Number(v))), color: "#22c55e", yAxis: 3 },
+        { name: "日射量", type: "line", data: weekRadiation.map((v) => (v === undefined ? null : Number(v))), color: "#fbbf24", yAxis: 2 },
+      ],
+      legend: { align: "center" },
+      credits: { enabled: false },
+    };
+
+    weekChart = updateChartInstance(weekChart, "chart-week", weekConfig);
+
+    if (weekStartSlider && weekEndSlider) {
+      weekStartSlider.max = sliderMax;
+      weekEndSlider.max = available;
+      weekStartSlider.value = clampedStart;
+      weekEndSlider.value = clampedEnd;
+    }
+    if (weekRangeLabel && sliceTimes.length) {
+      weekRangeLabel.textContent = `${formatDateTime(sliceTimes[0])} 〜 ${formatDateTime(sliceTimes[sliceTimes.length - 1])} (${sliceTimes.length}時間)`;
+    }
+  };
+
+  const initialStart = Number(weekStartSlider?.value ?? 0);
+  const initialEnd = Number(weekEndSlider?.value ?? 24);
+  renderWeekRange(initialStart, initialEnd);
+
+  const handleWeekSliderChange = () => {
+    const start = Number(weekStartSlider?.value ?? 0);
+    const end = Number(weekEndSlider?.value ?? start + 1);
+    renderWeekRange(start, end);
+  };
+
+  if (weekStartSlider) {
+    weekStartSlider.addEventListener("input", handleWeekSliderChange);
+  }
+  if (weekEndSlider) {
+    weekEndSlider.addEventListener("input", handleWeekSliderChange);
+  }
+};
+
+function destroyCharts() {
+  [dailyChart, weekChart].forEach((chart) => {
+    if (chart) {
+      chart.destroy();
+    }
+  });
+  dailyChart = null;
+  weekChart = null;
+}
+
+const initTabs = (container) => {
+  const buttons = container.querySelectorAll("[data-tab-button]");
+  const panels = container.querySelectorAll("[data-tab-panel]");
+  if (!buttons.length || !panels.length) {
+    return;
+  }
+
+  buttons.forEach((button) => {
+    button.addEventListener("click", () => {
+      const target = button.dataset.tabButton;
+      buttons.forEach((btn) => btn.classList.toggle("active", btn === button));
+      panels.forEach((panel) => panel.classList.toggle("active", panel.dataset.tabPanel === target));
+    });
+  });
+};
+
+const createForecastDetail = (openMeteo, office) => {
+  if (!openMeteo) {
     return "<p class='muted'>予報データがありません。</p>";
   }
 
-  const shortEntry = forecastPayload[0];
-  const cards = buildForecastCards(forecastPayload);
-  const table = buildForecastTable(forecastPayload);
+  const cards = buildForecastCards(openMeteo, lastUpdateAt);
+  const hourlyTable = buildForecastTable(openMeteo, lastUpdateAt);
+  const dailyTable = buildDailyTable(openMeteo, lastUpdateAt);
+  const tableSummary = buildTableSummary(openMeteo, lastUpdateAt);
+  const sourceTime = openMeteo?.current_weather?.time;
 
   return `
     <div class="detail-meta">
-      <span>${shortEntry?.publishingOffice ?? office.label}</span>
-      <span>報告: ${shortEntry?.reportDatetime ? formatDateTime(shortEntry.reportDatetime) : "不明"}</span>
+      <span>${office.label}</span>
+      <span>更新: ${lastUpdateAt ? formatDateTime(lastUpdateAt) : "不明"}</span>
+      ${sourceTime ? `<span>観測: ${formatDateTime(sourceTime)}</span>` : ""}
     </div>
     <section class="forecast-cards">
       ${cards.join("")}
     </section>
-    <section class="metric-section">
-      ${buildMetricCards(forecastPayload)}
+    <section>
+      <div class="metric-hint">下の概要グラフは更新以降24時間の短期推移を示し、縦軸・横軸の単位も併記しています。</div>
+      <div class="metric-section">
+        ${buildMetricCards(openMeteo, lastUpdateAt)}
+      </div>
     </section>
-    <section class="chart-panel">
-      <h3>Highcharts グラフ</h3>
-      <div class="chart-grid">
-        <div class="chart-box">
-          <h4>当日 (24時間)</h4>
-          <div id="chart-today"></div>
+    <section class="tab-shell">
+      <div class="tab-switcher">
+        <button class="tab-button active" data-tab-button="charts">グラフ</button>
+        <button class="tab-button" data-tab-button="tables">表</button>
+      </div>
+      <div class="tab-panels">
+        <div class="tab-panel active" data-tab-panel="charts">
+          <section class="chart-panel">
+            <h3>Highcharts グラフ</h3>
+            <p class="chart-hint">上段: スライダー範囲内の1時間値 (降水/日射は合計, 日射はWh/m²換算, 風速は瞬間値)。下段: 日次の最高/最低気温と降水(日合計mm)/日射(日合計Wh/m²)/平均風速(別軸表示)。</p>
+            <div class="chart-grid chart-grid-main">
+              <div class="chart-box chart-box-hourly">
+                <h4>1週間先までの1時間ごと</h4>
+                <div class="slider-row">
+                  <span class="range-label">範囲: <span data-week-range>--</span></span>
+                  <label class="slider-label">開始</label>
+                  <input type="range" min="0" value="0" step="1" data-week-start />
+                  <label class="slider-label">終了</label>
+                  <input type="range" min="1" value="24" step="1" data-week-end />
+                </div>
+                <div id="chart-week"></div>
+              </div>
+              <div class="chart-box chart-box-daily">
+                <h4>1週間先までの日次</h4>
+                <div id="chart-daily"></div>
+              </div>
+            </div>
+          </section>
         </div>
-        <div class="chart-box">
-          <h4>3日先</h4>
-          <div id="chart-3day"></div>
-        </div>
-        <div class="chart-box">
-          <h4>1週間先</h4>
-          <div id="chart-7day"></div>
+        <div class="tab-panel" data-tab-panel="tables">
+          ${tableSummary}
+          <section class="open-meteo-section">
+            <h3>1週間先までの日次</h3>
+            ${dailyTable}
+          </section>
+          <section class="open-meteo-section">
+            <h3>1週間先までの1時間ごとの予報</h3>
+            ${hourlyTable}
+          </section>
         </div>
       </div>
     </section>
-    ${buildOpenMeteoTables(openMeteo)}
-    <div class="table-wrapper">
-      ${table}
-    </div>
   `;
 };
 
@@ -817,20 +1051,27 @@ document.addEventListener("DOMContentLoaded", () => {
     currentSelection = officeId;
     const office = cachedForecasts?.offices?.[officeId];
     const officeForecasts = cachedForecasts?.forecasts?.[officeId];
-    const jmaForecast = officeForecasts?.jma;
     const openMeteo = officeForecasts?.open_meteo;
 
-    if (!office || !jmaForecast) {
+    if (!office || !openMeteo) {
       detailTitle.textContent = office?.label ?? "データがありません";
       detailBody.innerHTML =
-        "<p class='muted'>現在はこの官署のデータがありません。少し時間を空けて再読み込みしてください。</p>";
+        "<p class='muted'>現在はこの官署の Open-Meteo データがありません。少し時間を空けて再読み込みしてください。</p>";
       return;
     }
 
     detailTitle.textContent = office.label;
     destroyCharts();
-    detailBody.innerHTML = createForecastDetail(jmaForecast, openMeteo, office);
+    detailBody.innerHTML = createForecastDetail(openMeteo, office);
+    initTabs(detailBody);
     renderOpenMeteoCharts(openMeteo);
+    const currentCode =
+      openMeteo?.current_weather?.weathercode ??
+      openMeteo?.hourly?.weathercode?.[findStartIndex(openMeteo?.hourly?.time, lastUpdateAt)] ??
+      null;
+    if (currentCode !== null && currentCode !== undefined) {
+      applyWeatherTheme(Number(currentCode));
+    }
   };
 
   const buildMarker = (office) => {
@@ -860,6 +1101,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
       const payload = await response.json();
       cachedForecasts = payload;
+      lastUpdateAt = payload.last_update ? parseDateValue(payload.last_update) : null;
       lastUpdateEl.textContent = formatDateTime(payload.last_update);
       schedulerHint.textContent = payload.next_run
         ? `次回更新予定: ${formatDateTime(payload.next_run)}`
@@ -869,9 +1111,14 @@ document.addEventListener("DOMContentLoaded", () => {
       const offices = Object.values(payload.offices ?? {});
       offices.forEach((office) => {
         const marker = buildMarker(office);
-        const officeForecasts = payload.forecasts?.[office.id]?.jma;
-        const previewWeather =
-          officeForecasts?.[0]?.timeSeries?.[0]?.areas?.[0]?.weathers?.[0] ?? "情報なし";
+        const officeForecasts = payload.forecasts?.[office.id];
+        const openMeteo = officeForecasts?.open_meteo;
+        const times = Array.isArray(openMeteo?.hourly?.time) ? openMeteo.hourly.time : [];
+        const codes = Array.isArray(openMeteo?.hourly?.weathercode) ? openMeteo.hourly.weathercode : [];
+        const startIndex = findStartIndex(times, payload.last_update);
+        const previewCode = openMeteo?.current_weather?.weathercode ?? codes[startIndex];
+        const previewWeather = getWeatherDescriptionFromCode(previewCode);
+
         marker.bindPopup(`<strong>${office.label}</strong><br /><small>${previewWeather}</small>`);
       });
 

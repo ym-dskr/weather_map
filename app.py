@@ -57,10 +57,11 @@ def fetch_open_meteo(lat: float, lon: float) -> Any:
         "latitude": str(lat),
         "longitude": str(lon),
         "hourly": "temperature_2m,precipitation,shortwave_radiation,windspeed_10m,weathercode",
-        "daily": "temperature_2m_max,temperature_2m_min,precipitation_sum,shortwave_radiation_sum,weathercode",
+        "daily": "temperature_2m_max,temperature_2m_min,precipitation_sum,shortwave_radiation_sum,weathercode,windspeed_10m_mean",
         "current_weather": "true",
         "timezone": "Asia/Tokyo",
         "forecast_days": "7",
+        "windspeed_unit": "ms",
     }
     return fetch_json(OPEN_METEO_URL, params=params)
 
