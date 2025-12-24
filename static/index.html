@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>日本官署天気マップ</title>
+    <link
+      rel="stylesheet"
+      href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="app-header">
+        <div>
+          <strong>官署天気予報</strong>
+          <p id="status-text">読み込み中…</p>
+          <p id="scheduler-hint" class="muted small"></p>
+        </div>
+        <div class="header-actions">
+          <span id="last-update">--</span>
+          <button id="refresh">今すぐ更新</button>
+        </div>
+      </header>
+
+      <main class="content">
+        <section id="map" class="map"></section>
+        <aside class="details">
+          <h2 id="detail-title">官署を選択してください</h2>
+          <div id="detail-body">
+            <p class="muted">
+              マーカーをクリックすると詳細な予報を表示します。
+            </p>
+          </div>
+        </aside>
+      </main>
+    </div>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="https://code.highcharts.com/highcharts.js"></script>
+    <script type="module" src="main.js"></script>
+  </body>
+</html>
